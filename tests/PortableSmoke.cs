@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Reflection;
 using System.Diagnostics;
@@ -30,7 +30,7 @@ class PortableSmoke
         }
     }
     static void CheckGui(string image,string dir) {
-        if(Process.GetProcessesByName("LumoScreen").Length!=0) {Console.WriteLine("GUI SKIP: existing user instance");return;}
+        if(Environment.GetEnvironmentVariable("LUMO_TEST_SKIP_GUI")=="1") {Console.WriteLine("GUI SKIP: background-only test");return;} if(Process.GetProcessesByName("LumoScreen").Length!=0) {Console.WriteLine("GUI SKIP: existing user instance");return;}
         using(var ui=Process.Start(new ProcessStartInfo(image) {WorkingDirectory=dir,UseShellExecute=false,WindowStyle=ProcessWindowStyle.Hidden})) {
             try {
                 if(!ui.WaitForInputIdle(10000)) throw new Exception("No input idle");

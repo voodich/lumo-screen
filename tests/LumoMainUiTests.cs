@@ -48,7 +48,7 @@ class LumoMainUiTests {
                 minus.PerformClick();Check(duration.Value==30,"decrease duration restores 30 seconds");
                 Field<Button>(f,"nav").PerformClick();
                 Set(f,"mode",2);Call(f,"Sync");
-                Check(Field<Button>(f,"clip").Visible&&Field<Button>(f,"clip").Enabled&&!Field<Button>(f,"rec").Enabled,"replay: save visible, recording locked");
+                Check(Field<Button>(f,"clip").Visible&&!Field<Button>(f,"clip").Enabled&&!Field<Button>(f,"rec").Enabled,"replay: save visible but warming, recording locked");
                 Set(f,"mode",1);Call(f,"Sync");Check(Field<Button>(f,"rec").Text=="Остановить запись"&&!Field<Button>(f,"buf").Enabled,"recording: stop visible, replay disabled");
                 Set(f,"busy",true);Call(f,"Sync");Check(!Field<Button>(f,"rec").Enabled&&!Field<Button>(f,"clip").Enabled,"saving locks actions");
                 Set(f,"mode",0);Set(f,"busy",false);Call(f,"Sync");

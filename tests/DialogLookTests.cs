@@ -58,14 +58,23 @@ internal static class DialogLookTests {
             Check(fields.Length==3 && (f.CancelButton as Button).DialogResult==DialogResult.Cancel,"all three shortcuts and Escape/cancel");
             Check(fields[0].Text=="Ctrl+Shift+F9","existing modifier display");
             Event(fields[0],"OnKeyDown",new KeyEventArgs(Keys.B));
-            Check(fields[0].Text=="Ctrl+Shift+F9","invalid unmodified letter rejected");
+            Check(fields[0].Text=="Ctrl+Shift+F9","unarmed editor ignores bare key");
+            var yes=all.Single(c=>c.Name=="ShortcutYes");var no=all.Single(c=>c.Name=="ShortcutNo");
+            var prompt=all.Single(c=>c.Name=="ShortcutQuestion");
+            Event(fields[0],"OnMouseDown",new MouseEventArgs(MouseButtons.Left,1,1,1,0));
             Event(fields[0],"OnKeyDown",new KeyEventArgs(Keys.Control|Keys.F10));
-            Check(fields[0].Text=="Ctrl+F10" && old[0]==(Keys.Control|Keys.Shift|Keys.F9),"editing does not mutate live bindings");
-            Event((Button)f.AcceptButton,"OnClick",EventArgs.Empty);
-            Check(seen!=null && seen[0]==seen[1] && f.DialogResult!=DialogResult.OK && all.Any(c=>c.Text=="Это сочетание занято."),"collision feedback keeps editor open");
+            Check(prompt.Text.Contains("уже") && !((Button)f.AcceptButton).Enabled,"collision feedback keeps editor listening");
+            Event(fields[0],"OnKeyDown",new KeyEventArgs(Keys.B));
+            Check(prompt.Text=="Назначить B?"&&Shown(yes)&&Shown(no),"bare key offers inline yes/no");
+            Frame(f);
+            Event(no,"OnClick",EventArgs.Empty);
+            Check(fields[0].Text=="Ctrl+Shift+F9" && !Shown(yes)&&!Shown(no),"No keeps existing shortcut");
+            Event(fields[0],"OnMouseDown",new MouseEventArgs(MouseButtons.Left,1,1,1,0));
             Event(fields[0],"OnKeyDown",new KeyEventArgs(Keys.Alt|Keys.Y));
+            Event(yes,"OnClick",EventArgs.Empty);
+            Check(fields[0].Text=="Alt+Y"&&seen==null&&old[0]==(Keys.Control|Keys.Shift|Keys.F9),"Yes edits only draft");
             Event((Button)f.AcceptButton,"OnClick",EventArgs.Empty);
-            Check(f.DialogResult==DialogResult.OK && seen[0]==(Keys.Alt|Keys.Y),"valid binding accepted");
+            Check(f.DialogResult==DialogResult.OK && seen[0]==(Keys.Alt|Keys.Y),"valid binding accepted on Save");
             Frame(f);f.Scale(new SizeF(1.25f,1.25f));Frame(f);
         }
     }
@@ -74,3 +83,4 @@ internal static class DialogLookTests {
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
 }
+

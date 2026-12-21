@@ -24,12 +24,22 @@ class Studio : Form {
     readonly Stopwatch watch=new Stopwatch();
     readonly Timer timer=new Timer{Interval=300};
     readonly ToolTip tips=new ToolTip();
+    readonly MotionClock animation;
     Hotkeys keys;
     Icon ownIcon;
     Panel home,options,bar;
-    LumoButton rec,buf,clip,choose,nav,open;
-    Label state,time,location,info,replaySummary;
-    LumoChoice quality,format,fps;
+    LumoButton rec,buf,clip,choose,nav,open,monitorReset;
+    Label state,time,location,info,replaySummary,hotkeySummary;
+    LumoChoice quality,format,fps,audioChoice,monitorChoice,microphoneChoice;
+    Label monitorLabel,microphoneVolumeValue;
+    LumoSlider microphoneVolume;
+    Screen[] displays=new Screen[0];
+    string preferredMonitor,preferredMicrophone;
+    string[] microphoneIds;
+    bool updatingMicrophones;
+    const string DefaultMicrophone="Микрофон по умолчанию";
+    Screen activeMonitor;
+    bool updatingMonitors,monitorLost;
     NumericUpDown seconds;
     string folder,last;
     int mode;
@@ -37,6 +47,150 @@ class Studio : Form {
     const string prefs=@"HKEY_CURRENT_USER\Software\LumoScreen";
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);
+
+    [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")]
+    static extern bool ReadAnimationPreference(uint action,uint arg,out int enabled,uint flags);
+    static bool ClientAnimationsEnabled(){
+        int enabled;return ReadAnimationPreference(0x1042,0,out enabled,0)&&enabled!=0;
+    }
+    static Color Mix(Color a,Color b,float t){
+        return Color.FromArgb((int)(a.R+(b.R-a.R)*t),(int)(a.G+(b.G-a.G)*t),(int)(a.B+(b.B-a.B)*t));
+    }
+    // One UI-thread timer for every transition. No ticks after the last dirty control settles.
+    sealed class MotionClock:IDisposable{
+        readonly Func<bool> enabled;
+        readonly Timer timer=new Timer{Interval=16};
+        bool disposed;
+        readonly System.Collections.Generic.List<Motion> active=new System.Collections.Generic.List<Motion>();
+        public bool Running{get{return timer.Enabled;}}
+        public MotionClock(Func<bool> enabled){this.enabled=enabled;timer.Tick+=delegate{Tick();};}
+        public bool Accepts(Control view){return !disposed&&view.Visible&&!view.IsDisposed&&enabled();}
+        public void Add(Motion motion){if(!active.Contains(motion))active.Add(motion);if(!timer.Enabled)timer.Start();}
+        public void Remove(Motion motion){if(disposed)return;active.Remove(motion);if(active.Count==0)timer.Stop();}
+        void Tick(){
+            long now=Stopwatch.GetTimestamp();
+            for(int i=active.Count-1;i>=0;i--)if(!active[i].Advance(now))active.RemoveAt(i);
+            if(active.Count==0)timer.Stop();
+        }
+        public void Finish(){
+            foreach(Motion motion in active)motion.Finish();
+            active.Clear();timer.Stop();
+        }
+        public void Dispose(){if(disposed)return;Finish();disposed=true;timer.Dispose();}
+    }
+    sealed class Motion{
+        readonly Control view;
+        long start;
+        float from,to;
+        public float Value{get;private set;}
+        public Motion(Control view){this.view=view;}
+        public void To(MotionClock clock,float value,int duration){
+            if(to==value)return;
+            from=Value;to=value;
+            if(clock==null||from==to||!clock.Accepts(view)){Finish();if(clock!=null)clock.Remove(this);return;}
+            start=Stopwatch.GetTimestamp();length=(long)(Stopwatch.Frequency*(duration/1000.0));clock.Add(this);
+        }
+        long length;
+        public bool Advance(long now){
+            if(!view.Visible||view.IsDisposed||now-start>=length){Finish();return false;}
+            float t=1-(now-start)/(float)length;
+            Value=to+(from-to)*t*t*t;view.Invalidate();return true;
+        }
+        public void Finish(){Value=to;if(!view.IsDisposed)view.Invalidate();}
+    }
+
+    sealed class LumoSlider:Control{
+        readonly Motion glow;
+        int value=100;
+        bool hover,dragging;
+        public MotionClock Clock;
+        public bool NativeCapture;
+        public int Minimum{get{return 0;}}
+        public int Maximum{get{return 800;}}
+        public int Value{
+            get{return value;}
+            set{
+                int next=Math.Max(Minimum,Math.Min(Maximum,value));
+                if(this.value==next)return;this.value=next;Invalidate();
+                if(IsHandleCreated)AccessibilityNotifyClients(AccessibleEvents.ValueChange,-1);
+                if(ValueChanged!=null)ValueChanged(this,EventArgs.Empty);
+            }
+        }
+        public event EventHandler ValueChanged;
+        public LumoSlider(){
+            glow=new Motion(this);TabStop=true;Cursor=Cursors.Hand;BackColor=Surface;
+            SetStyle(ControlStyles.UserPaint|ControlStyles.Selectable|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint,true);
+        }
+        float ScaleUnit{get{return Math.Max(.65f,Height/30f);}}
+        float TrackInset{get{return 9*ScaleUnit;}}
+        float TrackWidth{get{return Math.Max(1,Width-2*TrackInset);}}
+        void SetFromX(int x){Value=(int)(Math.Round((x-TrackInset)*Maximum/TrackWidth/5,MidpointRounding.AwayFromZero)*5);}
+        void SetGlow(){glow.To(Clock,Enabled?(dragging?1f:hover||Focused?.60f:0):0,130);Invalidate();}
+        protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;SetGlow();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;SetGlow();}
+        protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);SetGlow();}
+        protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);SetGlow();}
+        protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);if(!Enabled){dragging=false;hover=false;Capture=false;}SetGlow();}
+        protected override void OnMouseDown(MouseEventArgs e){
+            base.OnMouseDown(e);
+            if(Enabled&&e.Button==MouseButtons.Left){Focus();dragging=true;if(NativeCapture)Capture=true;SetFromX(e.X);SetGlow();}
+        }
+        protected override void OnMouseMove(MouseEventArgs e){base.OnMouseMove(e);if(Enabled&&dragging)SetFromX(e.X);}
+        protected override void OnMouseUp(MouseEventArgs e){
+            if(dragging&&e.Button==MouseButtons.Left){if(Enabled)SetFromX(e.X);dragging=false;Capture=false;SetGlow();}
+            base.OnMouseUp(e);
+        }
+        protected override void OnMouseCaptureChanged(EventArgs e){
+            base.OnMouseCaptureChanged(e);if(!Capture&&dragging){dragging=false;SetGlow();}
+        }
+        static bool SliderKey(Keys key){return key==Keys.Left||key==Keys.Right||key==Keys.Up||key==Keys.Down||
+            key==Keys.PageUp||key==Keys.PageDown||key==Keys.Home||key==Keys.End;}
+        protected override bool IsInputKey(Keys keyData){return SliderKey(keyData&Keys.KeyCode)||base.IsInputKey(keyData);}
+        protected override void OnKeyDown(KeyEventArgs e){
+            base.OnKeyDown(e);
+            if(!Enabled||!SliderKey(e.KeyCode)||e.Alt||e.Control||e.Handled)return;
+            switch(e.KeyCode){
+                case Keys.Right:case Keys.Up:Value+=25;break;
+                case Keys.Left:case Keys.Down:Value-=25;break;
+                case Keys.PageUp:Value+=100;break;
+                case Keys.PageDown:Value-=100;break;
+                case Keys.Home:Value=Minimum;break;
+                case Keys.End:Value=Maximum;break;
+            }
+            e.Handled=true;
+        }
+        protected override void OnPaint(PaintEventArgs e){
+            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(BackColor);
+            float k=ScaleUnit,x=TrackInset,y=Height/2f,l=TrackWidth,h=5*k,thumb=x+l*Value/Maximum;
+            var accent=Enabled?Peach:Muted;
+            Fill(g,Enabled?Color.FromArgb(86,75,78):Raised,new RectangleF(x,y-h/2,l,h),h/2);
+            if(Value>0)Fill(g,accent,new RectangleF(x,y-h/2,thumb-x,h),h/2);
+            // The small mark identifies unity gain; the numeric percentage stays visible to its right.
+            float unity=x+l*100/Maximum;
+            if(Math.Abs(thumb-unity)>7*k)using(var pen=new Pen(Value>100?DarkInk:Muted,k))g.DrawLine(pen,unity,y-1.6f*k,unity,y+1.6f*k);
+            if(Enabled&&glow.Value>0){
+                float halo=(7+2*glow.Value)*k;
+                using(var brush=new SolidBrush(Color.FromArgb((int)(66*glow.Value),Peach)))g.FillEllipse(brush,thumb-halo,y-halo,2*halo,2*halo);
+            }
+            using(var brush=new SolidBrush(accent)){float r=5.8f*k;g.FillEllipse(brush,thumb-r,y-r,2*r,2*r);}
+            if(Focused&&ShowFocusCues){var bounds=ClientRectangle;bounds.Inflate(-1,-2);ControlPaint.DrawFocusRectangle(g,bounds,Peach,BackColor);}
+        }
+        protected override AccessibleObject CreateAccessibilityInstance(){return new SliderAccessibility(this);}
+        sealed class SliderAccessibility:ControlAccessibleObject{
+            readonly LumoSlider slider;
+            public SliderAccessibility(LumoSlider slider):base(slider){this.slider=slider;}
+            public override AccessibleRole Role{get{return AccessibleRole.Slider;}}
+            public override AccessibleStates State{get{return base.State|(slider.Enabled?AccessibleStates.Focusable:AccessibleStates.Unavailable);}}
+            public override string Value{
+                get{return slider.Value+"%";}
+                set{
+                    int number;
+                    if(slider.Enabled&&value!=null&&Int32.TryParse(value.Trim().TrimEnd('%'),out number))slider.Value=number;
+                }
+            }
+        }
+    }
+
 
     static GraphicsPath Round(RectangleF r,float v){
         v=Math.Min(v,Math.Min(r.Width,r.Height)/2f);var p=new GraphicsPath();
@@ -74,24 +228,38 @@ class Studio : Form {
     class LumoButton:Button{
         public Color Face,Letters;
         public string Glyph="";
-        public bool On;
+        readonly Motion hoverMotion,activeMotion;
+        public MotionClock Clock;
         bool hover,held;
-        public LumoButton(){FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;UseVisualStyleBackColor=false;Cursor=Cursors.Hand;SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint,true);}
-        protected override void OnMouseEnter(EventArgs e){hover=true;Invalidate();base.OnMouseEnter(e);}
-        protected override void OnMouseLeave(EventArgs e){hover=false;held=false;Invalidate();base.OnMouseLeave(e);}
-        protected override void OnMouseDown(MouseEventArgs e){held=true;Invalidate();base.OnMouseDown(e);}
-        protected override void OnMouseUp(MouseEventArgs e){held=false;Invalidate();base.OnMouseUp(e);}
+        public LumoButton(){
+            hoverMotion=new Motion(this);activeMotion=new Motion(this);
+            FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;UseVisualStyleBackColor=false;Cursor=Cursors.Hand;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint,true);
+        }
+        public void SetActive(bool active){activeMotion.To(Clock,active?1:0,150);}
+        void SetHover(){hoverMotion.To(Clock,Enabled?(held?.07f:hover?.15f:0):0,120);Invalidate();}
+        protected override void OnMouseEnter(EventArgs e){hover=true;SetHover();base.OnMouseEnter(e);}
+        protected override void OnMouseLeave(EventArgs e){hover=false;held=false;SetHover();base.OnMouseLeave(e);}
+        protected override void OnMouseDown(MouseEventArgs e){if(e.Button==MouseButtons.Left){held=true;SetHover();}base.OnMouseDown(e);}
+        protected override void OnMouseUp(MouseEventArgs e){held=false;SetHover();base.OnMouseUp(e);}
+        protected override void OnEnabledChanged(EventArgs e){base.OnEnabledChanged(e);if(!Enabled){hover=false;held=false;}SetHover();}
+
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
             float k=Math.Max(.65f,Font.Height/18f);
             Color fc=Enabled?Face:Raised,tc=Enabled?Letters:Muted;
-            if(Enabled&&(hover||held)){fc=ControlPaint.Light(fc,held?.08f:.15f);}
+            if(Enabled){
+                if(Glyph=="gear")fc=Mix(fc,Raised,activeMotion.Value);
+                if(Glyph=="stop"||Glyph=="record")fc=Mix(fc,Color.FromArgb(244,166,158),activeMotion.Value);
+                fc=Mix(fc,Ink,hoverMotion.Value);
+            }
             Fill(g,fc,new RectangleF(0,0,Width,Height),Math.Min(10*k,Height/2f));
             var tr=ClientRectangle;
             if(Glyph=="toggle"){
                 float ww=42*k,hh=23*k,xx=(Width-ww)/2,yy=(Height-hh)/2;
-                Fill(g,Enabled?(On?Peach:Color.FromArgb(95,87,89)):Raised,new RectangleF(xx,yy,ww,hh),hh/2);
-                using(var b=new SolidBrush(On?DarkInk:Ink))g.FillEllipse(b,On?xx+ww-hh+3*k:xx+3*k,yy+3*k,hh-6*k,hh-6*k);
+                float phase=activeMotion.Value;
+                Fill(g,Enabled?Mix(Color.FromArgb(95,87,89),Peach,phase):Raised,new RectangleF(xx,yy,ww,hh),hh/2);
+                using(var b=new SolidBrush(Mix(Ink,DarkInk,phase)))g.FillEllipse(b,xx+3*k+(ww-hh)*phase,yy+3*k,hh-6*k,hh-6*k);
             }else if(Glyph=="choice"){
                 TextRenderer.DrawText(g,Text,Font,new Rectangle((int)(10*k),0,Width-(int)(36*k),Height),tc,TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
                 float cx=Width-15*k,cy=Height/2f;
@@ -117,6 +285,7 @@ class Studio : Form {
         }
     }
     T Put<T>(Control parent,T c,int x,int y,int w,int h,string t) where T:Control{
+        var b=c as LumoButton;if(b!=null)b.Clock=animation;
         c.Bounds=new Rectangle(x,y,w,h);c.Text=t;parent.Controls.Add(c);return c;
     }
     Label Txt(Control parent,int x,int y,int w,int h,string s,float size,Color color,Color bg,bool bold){
@@ -136,10 +305,11 @@ class Studio : Form {
         public string[] Items;
         public int SelectedIndex{get;private set;}
         public event EventHandler SelectedIndexChanged;
+        public event EventHandler MenuOpening;
         readonly ContextMenuStrip menu=new ContextMenuStrip{ShowImageMargin=false,BackColor=Raised,ForeColor=Ink,RenderMode=ToolStripRenderMode.System};
         public LumoChoice(){AccessibleRole=AccessibleRole.ComboBox;Glyph="choice";}
         public void Setup(string[] items,int selected){
-            Items=items;menu.Font=Font;menu.Renderer=new MenuRenderer();
+            Items=items;menu.Items.Clear();menu.Font=Font;menu.Renderer=new MenuRenderer();
             for(int i=0;i<items.Length;i++){int index=i;var item=menu.Items.Add(items[i]);item.Click+=delegate{SelectItem(index);};}SelectItem(selected);
         }
         public void SelectItem(int i){
@@ -147,7 +317,11 @@ class Studio : Form {
             menu.Items[i].AccessibleDescription="Выбрано";for(int j=0;j<Items.Length;j++)if(j!=i)menu.Items[j].AccessibleDescription="";
             if(SelectedIndexChanged!=null)SelectedIndexChanged(this,EventArgs.Empty);Invalidate();
         }
-        protected override void OnClick(EventArgs e){base.OnClick(e);menu.MinimumSize=new Size(Width,0);menu.Show(this,new Point(0,Height));menu.Items[SelectedIndex].Select();}
+        protected override void OnClick(EventArgs e){
+            base.OnClick(e);
+            if(MenuOpening!=null)MenuOpening(this,EventArgs.Empty);
+            menu.MinimumSize=new Size(Width,0);menu.Show(this,new Point(0,Height));menu.Items[SelectedIndex].Select();
+        }
         protected override bool ProcessCmdKey(ref Message m,Keys k){
             if(k==Keys.Left||k==Keys.Right||k==Keys.Home||k==Keys.End){SelectItem(k==Keys.Home?0:k==Keys.End?Items.Length-1:Math.Max(0,Math.Min(Items.Length-1,SelectedIndex+(k==Keys.Right?1:-1))));return true;}
             if(k==Keys.Up||k==Keys.Down||k==(Keys.Alt|Keys.Down)){PerformClick();return true;}return base.ProcessCmdKey(ref m,k);}
@@ -164,14 +338,19 @@ class Studio : Form {
     }
     LumoChoice Pick(Control p,int x,int y,int w,string key,string title,int d,params string[] items){
         Txt(p,x,y,w,21,title,10,Muted,Surface,false);
-        var c=Put(p,new LumoChoice{Face=Raised,Letters=Ink,BackColor=Surface,ForeColor=Ink,AccessibleName=title,Font=new Font("Segoe UI",10)},x,y+27,w,30,"");
+        return Choice(p,x,y+27,w,key,title,d,items);
+    }
+    LumoChoice Choice(Control p,int x,int y,int w,string key,string title,int d,params string[] items){
+        var c=Put(p,new LumoChoice{Face=Raised,Letters=Ink,BackColor=Surface,ForeColor=Ink,AccessibleName=title,Font=new Font("Segoe UI",10)},x,y,w,30,"");
         c.Setup(items,Read(key,d,items.Length-1));
         c.SelectedIndexChanged+=delegate{if(standalone)Registry.SetValue(prefs,key,c.SelectedIndex);};return c;
     }
 
     Studio():this(true){}
     // Isolated UI preview: no hotkey registration, file creation, tray icon, or capture in test mode.
-    internal Studio(bool live){
+    internal Studio(bool live):this(live,null){}
+    internal Studio(bool live,Func<bool> animationPreference){
+        animation=new MotionClock(animationPreference??ClientAnimationsEnabled);
         standalone=live;SuspendLayout();AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
         Text="Lumo Screen";Font=new Font("Segoe UI",10);BackColor=Canvas;ForeColor=Ink;
         ClientSize=new Size(540,447);FormBorderStyle=FormBorderStyle.None;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
@@ -183,17 +362,19 @@ class Studio : Form {
         var min=Btn(bar,456,6,33,34,"",()=>{WindowState=FormWindowState.Minimized;},Canvas,Muted,Canvas,false);min.Glyph="min";Hin(min,"Свернуть в трей");
         var close=Btn(bar,492,6,34,34,"",()=>Close(),Canvas,Muted,Canvas,false);close.Glyph="close";Hin(close,"Закрыть");
         home=Put(this,new Panel{BackColor=Canvas},1,49,538,397,"");
-        options=Put(this,new Panel{BackColor=Canvas,Visible=false},1,49,538,397,"");
+        options=Put(this,new Panel{BackColor=Canvas,Visible=false},1,49,538,441,"");
         var card=Put(home,new Tile(),23,9,492,167,"");
         state=Txt(card,19,16,287,40,"Запись экрана",21,Ink,Surface,true);
-        Txt(card,21,59,335,23,"Весь экран  ·  Без звука",10,Muted,Surface,false);
+        Txt(card,21,59,97,23,"Весь экран",10,Muted,Surface,false);
+        audioChoice=Choice(card,121,55,264,"audio","Звук записи и вырезок",0,"Без звука","Звук ПК","Звук ПК + микрофон");
+        Hin(audioChoice,"Звук записи и вырезок");
         Put(card,new Brand{BackColor=Surface,Large=true},415,18,48,48,"");
         rec=Btn(card,20,100,226,47,"Начать запись",()=>Run(0),Peach,DarkInk,Surface,true);rec.Glyph="record";
         time=Txt(card,265,105,196,37,"00:00:00",14,Muted,Surface,false);time.TextAlign=ContentAlignment.MiddleRight;
         var replay=Put(home,new Tile(),23,187,492,66,"");
         Txt(replay,19,6,226,27,"Повторы",12,Ink,Surface,true);
         replaySummary=Txt(replay,20,34,254,21,"",9,Muted,Surface,false);
-        clip=Btn(replay,277,15,134,36,"Сохранить клип",()=>Run(2),Raised,Ink,Surface,false);
+        clip=Btn(replay,263,15,151,36,"Сохранить вырезку",()=>Run(2),Raised,Ink,Surface,false);
         buf=Btn(replay,421,12,52,42,"",()=>Run(1),Surface,Ink,Surface,false);buf.Glyph="toggle";buf.AccessibleRole=AccessibleRole.CheckButton;
         var files=Put(home,new Tile(),23,264,492,62,"");
         Txt(files,19,5,222,21,"Папка для видео",9,Muted,Surface,false);
@@ -203,7 +384,7 @@ class Studio : Form {
         Btn(home,379,341,136,35,"Сжать видео",()=>{using(var f=new Compress(last,folder))f.ShowDialog(this);},Canvas,Muted,Canvas,false);
         var back=Btn(options,23,10,90,32,"‹  Назад",()=>SetPage(false),Raised,Ink,Canvas,false);Hin(back,"Назад к записи");
         Txt(options,125,4,363,43,"Настройки",20,Ink,Canvas,true);
-        var config=Put(options,new Tile(),23,54,492,178,"");
+        var config=Put(options,new Tile(),23,54,492,266,"");
         quality=Pick(config,18,14,214,"Качество","Качество",1,"Экономное","Высокое","Максимальное");
         format=Pick(config,256,14,215,"Формат","Формат видео",0,"MP4","MKV","MOV");
         fps=Pick(config,18,92,214,"Кадры/с","Кадры в секунду",1,"15","30","60");
@@ -217,40 +398,177 @@ class Studio : Form {
         seconds.EnabledChanged+=delegate{minus.Enabled=plus.Enabled=seconds.Enabled;};
         seconds.Value=Math.Max(1,Read("seconds",30,3600));
         seconds.ValueChanged+=delegate{if(standalone)Registry.SetValue(prefs,"seconds",(int)seconds.Value);Sync();};
-        var extra=Put(options,new Tile(),23,243,492,97,"");
-        Txt(extra,18,12,230,30,"Папка для видео",10,Ink,Surface,false);
-        choose=Btn(extra,266,10,205,34,"Выбрать папку…",ChooseFolder,Raised,Ink,Surface,false);
-        Txt(extra,18,53,230,30,"Горячие клавиши",10,Ink,Surface,false);
-        Btn(extra,266,53,205,33,"Настроить клавиши…",()=>{if(keys!=null)keys.Configure(this);Sync();},Raised,Ink,Surface,false);
-        Txt(options,25,347,474,34,"Выбор имени и места сохранения доступен перед записью.",9,Muted,Canvas,false);
+        monitorLabel=Txt(config,18,155,214,21,"Монитор",10,Muted,Surface,false);
+        monitorChoice=Put(config,new LumoChoice{Face=Raised,Letters=Ink,BackColor=Surface,ForeColor=Ink,Font=new Font("Segoe UI",10)},18,181,214,30,"");
+        Txt(config,256,155,215,21,"Микрофон",10,Muted,Surface,false);
+        microphoneChoice=Put(config,new LumoChoice{Face=Raised,Letters=Ink,BackColor=Surface,ForeColor=Ink,
+            AccessibleName="Микрофон",Font=new Font("Segoe UI",10)},256,181,215,30,"");
+        preferredMicrophone=live?Registry.GetValue(prefs,"microphone",null) as string:null;
+        if(String.IsNullOrEmpty(preferredMicrophone))preferredMicrophone=null;
+        microphoneChoice.SelectedIndexChanged+=delegate{
+            if(updatingMicrophones)return;
+            preferredMicrophone=microphoneIds[microphoneChoice.SelectedIndex];
+            if(standalone)Registry.SetValue(prefs,"microphone",preferredMicrophone??"");
+            SetMicrophoneHint();
+        };
+        microphoneChoice.MenuOpening+=delegate{RefreshMicrophones();};
+        UpdateMicrophoneChoices(new string[]{null},new[]{DefaultMicrophone});
+        preferredMonitor=live?Registry.GetValue(prefs,"monitor",null) as string:null;
+        monitorChoice.SelectedIndexChanged+=delegate{
+            if(updatingMonitors||displays.Length<2)return;
+            ConfirmMonitor(displays[monitorChoice.SelectedIndex]);
+        };
+        monitorReset=Btn(config,18,181,214,30,"Использовать этот экран",()=>{if(displays.Length==1)ConfirmMonitor(displays[0]);},Raised,Ink,Surface,false);
+        RefreshMonitors(Screen.AllScreens);
+        Txt(config,18,225,182,28,"Громкость микрофона",10,Muted,Surface,false);
+        microphoneVolume=Put(config,new LumoSlider{Clock=animation,NativeCapture=live,AccessibleName="Громкость микрофона"},196,223,206,30,"");
+        microphoneVolumeValue=Txt(config,412,225,59,28,"",10,Peach,Surface,true);
+        microphoneVolumeValue.TextAlign=ContentAlignment.MiddleRight;
+        microphoneVolume.Value=Read("microphoneVolume",100,800);
+        microphoneVolume.ValueChanged+=delegate{SetMicrophoneVolume();};
+        microphoneVolumeValue.Text=microphoneVolume.Value+"%";
+        tips.SetToolTip(microphoneVolume,"0% — выкл.; 100% — без усиления. Меняй до начала записи или повторов.");
+        var extra=Put(options,new Tile(),23,328,492,75,"");
+        Txt(extra,18,5,230,29,"Папка для видео",10,Ink,Surface,false);
+        choose=Btn(extra,266,5,205,29,"Выбрать папку…",ChooseFolder,Raised,Ink,Surface,false);
+        Txt(extra,18,40,230,29,"Горячие клавиши",10,Ink,Surface,false);
+        Btn(extra,266,40,205,29,"Настроить клавиши…",()=>{if(keys!=null)keys.Configure(this);Sync();},Raised,Ink,Surface,false);
+        hotkeySummary=Txt(options,25,407,474,29,"",8.5f,Muted,Canvas,false);
+        hotkeySummary.AccessibleName="Сочетания клавиш";
         folder=live?VideoFiles.InitialFolder(Registry.GetValue(prefs,"folder",null) as string):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),"Lumo Screen");
         SetLocation();
         if(live){
-            keys=new Hotkeys(Run);tray.Icon=ownIcon??SystemIcons.Application;tray.Visible=true;
+            keys=new Hotkeys(RunHotkey);tray.Icon=ownIcon??SystemIcons.Application;tray.Visible=true;
+            if(keys.HasRegistrationWarning)info.Text="Проверь сочетания в настройках.";
+
             tray.DoubleClick+=delegate{Restore();};
             var menu=new ContextMenuStrip();menu.Items.Add("Открыть Lumo",null,delegate{Restore();});
             menu.Items.Add("Запись / Стоп",null,delegate{Run(0);});menu.Items.Add("Повторы вкл. / выкл.",null,delegate{Run(1);});
-            menu.Items.Add("Сохранить клип",null,delegate{Run(2);});menu.Items.Add("Выход",null,delegate{Close();});tray.ContextMenuStrip=menu;
+            menu.Items.Add("Сохранить вырезку",null,delegate{Run(2);});menu.Items.Add("Выход",null,delegate{Close();});tray.ContextMenuStrip=menu;
         }
         Resize+=delegate{if(standalone&&WindowState==FormWindowState.Minimized)Hide();};
         FormClosing+=delegate(object o,FormClosingEventArgs e){
             if(busy){e.Cancel=true;return;}
             if(mode!=0&&e.CloseReason==CloseReason.UserClosing&&MessageBox.Show(this,mode==1?"Остановить и сохранить запись перед выходом?":"Выключить повторы и выйти? Несохранённый фрагмент будет потерян.","Lumo Screen",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK){e.Cancel=true;return;}
         };
-        timer.Tick+=delegate{time.Text=watch.Elapsed.ToString(@"hh\:mm\:ss");if(mode!=0&&!busy&&!cap.Running)Run(mode-1);};
+        timer.Tick+=delegate{
+            time.Text=watch.Elapsed.ToString(@"hh\:mm\:ss");
+            if(!busy){
+                var screens=Screen.AllScreens;
+                if(mode==0)RefreshMonitors(screens);
+                else if(!cap.Running){Run(mode-1);return;}
+                else if(activeMonitor!=null&&!Array.Exists(screens,x=>x.DeviceName==activeMonitor.DeviceName&&x.Bounds==activeMonitor.Bounds)){
+                    monitorLost=true;Run(mode-1);return;
+                }
+            }
+            if(mode==2&&!busy&&clip.Enabled!=cap.HasReplay) Sync();
+        };
         if(live)timer.Start();Sync();ResumeLayout(false);
     }
+    protected override void OnVisibleChanged(EventArgs e){base.OnVisibleChanged(e);if(animation!=null&&!Visible)animation.Finish();}
     protected override bool ShowWithoutActivation { get { return !standalone; } }
     protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);using(var p=new Pen(Line))e.Graphics.DrawRectangle(p,0,0,ClientSize.Width-1,ClientSize.Height-1);}
     protected override void Dispose(bool disposing){
-        if(disposing){timer.Dispose();tips.Dispose();if(keys!=null){keys.Dispose();keys=null;}
+        if(disposing){animation.Dispose();timer.Dispose();tips.Dispose();if(keys!=null){keys.Dispose();keys=null;}
             var menu=tray.ContextMenuStrip;tray.Dispose();if(menu!=null)menu.Dispose();cap.Dispose();if(ownIcon!=null){ownIcon.Dispose();ownIcon=null;}}
         base.Dispose(disposing);
     }
-    void SetPage(bool prefsOpen){settings=prefsOpen;options.Visible=settings;home.Visible=!settings;
-        Hin(nav,settings?"Назад к записи":"Настройки");nav.Face=settings?Raised:Canvas;nav.Invalidate();
-        if(settings)options.SelectNextControl(null,true,true,true,true);else rec.Focus();}
+    void SetPage(bool prefsOpen){
+        settings=prefsOpen;
+        ClientSize=new Size(ClientSize.Width,(settings?options:home).Bottom+1);
+        options.Visible=settings;home.Visible=!settings;Invalidate();
+        if(settings&&standalone){
+            Rectangle work=Screen.FromControl(this).WorkingArea;
+            if(Bottom>work.Bottom)Top=Math.Max(work.Top,work.Bottom-Height);
+        }
+        Hin(nav,settings?"Назад к записи":"Настройки");nav.SetActive(settings);
+        if(settings){
+            if(mode==0&&!busy)RefreshMicrophones();
+            options.SelectNextControl(null,true,true,true,true);
+        }else rec.Focus();}
     protected override bool ProcessCmdKey(ref Message msg,Keys keyData){if(keyData==Keys.Escape&&settings){SetPage(false);return true;}return base.ProcessCmdKey(ref msg,keyData);}
+    void SetMicrophoneVolume(){
+        int value=microphoneVolume.Value;
+        microphoneVolumeValue.Text=value+"%";
+        if(standalone)Registry.SetValue(prefs,"microphoneVolume",value);
+    }
+    void SetMicrophoneHint(){
+        tips.SetToolTip(microphoneChoice,microphoneChoice.Text+"\nИспользуется в режиме «Звук ПК + микрофон».");
+    }
+    void RefreshMicrophones(){
+        if(!standalone)return;
+        try{
+            var devices=AudioCapture.ListMicrophones();
+            UpdateMicrophoneChoices(Array.ConvertAll(devices,x=>x.Id),Array.ConvertAll(devices,x=>x.Name));
+        }catch(IOException){
+            UpdateMicrophoneChoices(new string[]{null},new[]{DefaultMicrophone});
+            tips.SetToolTip(microphoneChoice,"Не удалось обновить список микрофонов Windows.");
+        }
+    }
+    void UpdateMicrophoneChoices(string[] ids,string[] names){
+        int selected=Array.FindIndex(ids,x=>String.Equals(x,preferredMicrophone,StringComparison.OrdinalIgnoreCase));
+        if(selected<0){
+            selected=ids.Length;
+            var options=(string[])ids.Clone();
+            var labels=(string[])names.Clone();
+            Array.Resize(ref options,selected+1);Array.Resize(ref labels,selected+1);
+            options[selected]=preferredMicrophone;labels[selected]="Микрофон недоступен";
+            ids=options;names=labels;
+        }
+        microphoneIds=ids;
+        updatingMicrophones=true;
+        try{microphoneChoice.Setup(names,selected);}finally{updatingMicrophones=false;}
+        SetMicrophoneHint();
+    }
+    static string MonitorTitle(string name,int index){
+        int i=name.Length;
+        while(i>0&&Char.IsDigit(name[i-1]))i--;
+        return "Монитор "+(i<name.Length?name.Substring(i):index.ToString());
+    }
+    void SetMonitorHint(){
+        if(displays.Length==0)return;
+        var screen=displays[monitorChoice.SelectedIndex];
+        Hin(monitorChoice,MonitorTitle(screen.DeviceName,monitorChoice.SelectedIndex+1)+" · "+screen.Bounds.Width+" × "+screen.Bounds.Height);
+    }
+    bool PreferredMonitorPresent(Screen[] available){
+        return String.IsNullOrEmpty(preferredMonitor)||Array.Exists(available,x=>String.Equals(x.DeviceName,preferredMonitor,StringComparison.OrdinalIgnoreCase));
+    }
+    void ConfirmMonitor(Screen screen){
+        preferredMonitor=screen.DeviceName;
+        if(standalone)Registry.SetValue(prefs,"monitor",preferredMonitor);
+        UpdateMonitorAvailability();
+        SetMonitorHint();
+    }
+    void UpdateMonitorAvailability(){
+        if(displays.Length==0)return;
+        bool select=displays.Length>1, missing=!PreferredMonitorPresent(displays), idle=mode==0&&!busy;
+        var screen=displays[monitorChoice.SelectedIndex];
+        monitorChoice.Visible=select;
+        monitorChoice.Enabled=select&&idle;
+        monitorReset.Visible=!select&&missing;
+        monitorReset.Enabled=!select&&missing&&idle;
+        monitorLabel.Text=missing?"Монитор отключён":select?"Монитор":"Один экран · "+screen.Bounds.Width+" × "+screen.Bounds.Height;
+    }
+    void RefreshMonitors(Screen[] available){
+        if(available.Length==0)return;
+        var ordered=(Screen[])available.Clone();
+        Array.Sort(ordered,(a,b)=>StringComparer.OrdinalIgnoreCase.Compare(a.DeviceName,b.DeviceName));
+        if(ordered.Length==displays.Length){
+            bool same=true;
+            for(int i=0;i<ordered.Length;i++)
+                if(ordered[i].DeviceName!=displays[i].DeviceName||ordered[i].Bounds!=displays[i].Bounds||ordered[i].Primary!=displays[i].Primary){same=false;break;}
+            if(same){UpdateMonitorAvailability();return;}
+        }
+        displays=ordered;
+        int selected=Array.FindIndex(displays,x=>String.Equals(x.DeviceName,preferredMonitor,StringComparison.OrdinalIgnoreCase));
+        if(selected<0)selected=Math.Max(0,Array.FindIndex(displays,x=>x.Primary));
+        var labels=new string[displays.Length];
+        for(int i=0;i<labels.Length;i++)labels[i]=MonitorTitle(displays[i].DeviceName,i+1)+" · "+displays[i].Bounds.Width+" × "+displays[i].Bounds.Height+(displays[i].Primary?" (основной)":"");
+        updatingMonitors=true;
+        try{monitorChoice.Setup(labels,selected);}finally{updatingMonitors=false;}
+        UpdateMonitorAvailability();
+        SetMonitorHint();
+    }
     void SetLocation(){
         var v=Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         var display=folder;
@@ -268,13 +586,21 @@ class Studio : Form {
     void Sync(){
         state.Text=busy?"Сохранение…":mode==0?"Запись экрана":mode==1?"Идёт запись":"Повторы включены";
         tray.Text="Lumo • "+state.Text;time.ForeColor=mode==1?Peach:Muted;
-        rec.Text=mode==1?"Остановить запись":"Начать запись";rec.Glyph=mode==1?"stop":"record";rec.Invalidate();
-        rec.Enabled=!busy&&mode!=2;buf.Enabled=!busy&&mode!=1;buf.On=mode==2;buf.Invalidate();
+        rec.Text=mode==1?"Остановить запись":"Начать запись";rec.Glyph=mode==1?"stop":"record";rec.SetActive(mode==1);rec.Invalidate();
+        rec.Enabled=!busy&&mode!=2;buf.Enabled=!busy&&mode!=1;buf.SetActive(mode==2);buf.Invalidate();
         string hint=mode==2?"Выключить повторы":"Включить повторы";Hin(buf,hint);buf.Text=hint;
-        replaySummary.Text=(mode==2?"Включены":"Выключены")+"  ·  "+seconds.Value+" сек.";
-        clip.Visible=mode==2;clip.Enabled=!busy&&mode==2;clip.AccessibleName="Сохранить последние "+seconds.Value+" с";
-        quality.Enabled=format.Enabled=fps.Enabled=seconds.Enabled=choose.Enabled=mode==0&&!busy;
-        if(keys!=null){tips.SetToolTip(rec,rec.Text+" ("+keys.Label(0)+")");tips.SetToolTip(buf,hint+" ("+keys.Label(1)+")");tips.SetToolTip(clip,clip.AccessibleName+" ("+keys.Label(2)+")");}
+        bool ready=mode==2&&cap.HasReplay;
+        replaySummary.Text=(mode!=2?"Выключены":ready?"Включены":"Набираем первые секунды…")+"  ·  "+seconds.Value+" сек.";
+        clip.Visible=mode==2;clip.Enabled=!busy&&ready;clip.AccessibleName="Сохранить последние "+seconds.Value+" с";
+        quality.Enabled=format.Enabled=fps.Enabled=seconds.Enabled=choose.Enabled=audioChoice.Enabled=microphoneChoice.Enabled=microphoneVolume.Enabled=mode==0&&!busy;
+        UpdateMonitorAvailability();
+        if(keys!=null){
+            tips.SetToolTip(rec,rec.Text+" ("+keys.Label(0)+")");
+            tips.SetToolTip(buf,hint+" ("+keys.Label(1)+")");
+            tips.SetToolTip(clip,clip.AccessibleName+" ("+keys.Label(2)+")");
+            hotkeySummary.Text="Запись: "+keys.Label(0)+" · Повторы: "+keys.Label(1)+" · Вырезка: "+keys.Label(2);
+            hotkeySummary.ForeColor=keys.HasRegistrationWarning?Peach:Muted;
+        }else hotkeySummary.Text="Вырезки сохраняются сразу, без выбора имени.";
     }
     string SaveAs(string title,string prefix){
         // A hotkey from the tray must surface the picker without leaving Studio on the desktop.
@@ -283,31 +609,56 @@ class Studio : Form {
         try{return VideoFiles.Choose(this,title,folder,prefix+DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss-fff"),format.Text.ToLowerInvariant());}
         finally{if(wasHidden){WindowState=FormWindowState.Minimized;Hide();}}
     }
+    void NotifyStatus(string message){
+        info.Text=message;
+        if(standalone&&!Visible)tray.ShowBalloonTip(2200,"Lumo Screen",message,ToolTipIcon.Info);
+    }
+    void RunHotkey(int id){
+        // A single-key replay shortcut does nothing while the buffer is off.
+        if(id==2&&mode!=2&&keys!=null&&keys.IsBareActive(id))return;
+        Run(id);
+    }
     async void Run(int id){
-        if(busy||!Enabled||(id==2?mode!=2:mode!=0&&mode!=id+1))return;
+        if(busy||!Enabled)return;
+        if(id==2){
+            if(mode!=2){NotifyStatus("Включи повторы, чтобы сохранить вырезку.");return;}
+            if(!cap.HasReplay){NotifyStatus("Пока нет кадров. Подожди пару секунд.");return;}
+        }else if(mode!=0&&mode!=id+1){
+            NotifyStatus(mode==1?"Сначала останови запись.":"Сначала выключи повторы.");
+            return;
+        }
         try{
             if(mode==0){
+                var screens=Screen.AllScreens;
+                RefreshMonitors(screens);
+                if(!PreferredMonitorPresent(screens)){NotifyStatus("Выбранный монитор отключён. Выбери экран в настройках.");return;}
                 string dest=null;
                 if(id==0){
                     busy=true;
                     dest=SaveAs("Куда сохранить запись?","Screen_");
                     if(dest==null)return;
                 }
-                cap.Start(folder,format.Text.ToLowerInvariant(),new[]{29,21,15}[quality.SelectedIndex],int.Parse(fps.Text),id==1,(int)seconds.Value,dest);
-                mode=id+1;watch.Restart();info.Text=id==1?"Повторы включены. Теперь можно сохранить клип.":"Запись началась";
+                var current=Screen.AllScreens;
+                if(current.Length==0)throw new IOException("Windows не видит подключённый монитор.");
+                RefreshMonitors(current);
+                if(!PreferredMonitorPresent(current)){NotifyStatus("Выбранный монитор отключён. Выбери экран в настройках.");return;}
+                var monitor=displays[monitorChoice.SelectedIndex];
+                monitorLost=false;
+                var audioMode=(CaptureAudioMode)audioChoice.SelectedIndex;
+                cap.Start(folder,format.Text.ToLowerInvariant(),new[]{29,21,15}[quality.SelectedIndex],int.Parse(fps.Text),id==1,(int)seconds.Value,dest,audioMode,monitor.Bounds,audioMode==CaptureAudioMode.SystemAndMicrophone?preferredMicrophone:null,microphoneVolume.Value);
+                activeMonitor=monitor;
+                mode=id+1;watch.Restart();info.Text=id==1?"Набираем первые секунды для вырезки.":"Запись началась";
             }else{
                 busy=true;Sync();string file;
                 if(id==2){
                     cap.BookmarkClip();
-                    try{
-                        string dest=SaveAs("Куда сохранить клип?","Clip_");
-                        if(dest==null)return;
-                        file=await cap.ClipAsync(dest);
-                    }finally{cap.ReleaseClip();}
+                    try{file=await cap.ClipAsync();}
+                    finally{cap.ReleaseClip();}
                 }
-                else{mode=0;watch.Reset();file=await cap.StopAsync();}
+                else{mode=0;activeMonitor=null;watch.Reset();file=await cap.StopAsync();}
                 if(file!=null)last=file;
                 info.Text=file==null?"Повторы выключены":"Сохранено • "+Path.GetFileName(file);
+                if(monitorLost){info.Text="Монитор изменился. "+info.Text;monitorLost=false;}
             }
             if(!Visible)tray.ShowBalloonTip(2000,"Lumo",info.Text,ToolTipIcon.Info);
         }catch(Exception e){Restore();info.Text="Ошибка";MessageBox.Show(this,e.Message,"Lumo");}

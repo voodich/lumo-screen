@@ -1,0 +1,1 @@
+internal static class PortableMedia { public static string Executable {get{return System.Environment.GetEnvironmentVariable("LUMO_TEST_ENCODER");}} }

@@ -9,8 +9,8 @@ $dir=[IO.Path]::Combine($base,('Lumo-Save-Tests-'+[guid]::NewGuid().ToString('N'
 [IO.Directory]::CreateDirectory($dir) | Out-Null
 try{
  $exe=Join-Path $dir 'VideoSavingTests.exe'
- $sources='Studio.cs','Capture.cs','Compress.cs','Hotkeys.cs' | ForEach-Object {Join-Path $root $_}
- & $csc /nologo /codepage:65001 /target:exe /main:VideoSavingTests "/out:$exe" $sources (Join-Path $PSScriptRoot 'VideoSavingTests.cs')
+ $sources='Studio.cs','Capture.cs','AudioCapture.cs','Compress.cs','Hotkeys.cs' | ForEach-Object {Join-Path $root $_}
+ & $csc /nologo /r:Accessibility.dll /codepage:65001 /target:exe /main:VideoSavingTests "/out:$exe" $sources (Join-Path $PSScriptRoot 'VideoSavingTests.cs')
  if($LASTEXITCODE -ne 0){throw 'Compile failed'}
  & $exe $dir $Ffmpeg
  if($LASTEXITCODE -ne 0){throw 'Tests failed'}

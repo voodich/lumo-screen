@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -34,10 +34,10 @@ class BuildPortable
             File.WriteAllText(digest,sum,Encoding.ASCII);
             using(var src=File.OpenRead(ff)) using(var dest=File.Open(payload,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             using(var gz=new GZipStream(dest,CompressionMode.Compress)) src.CopyTo(gz);
-            var options = new List<string> {"/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
+            var options = new List<string> {"/nologo", "/reference:Accessibility.dll", "/target:winexe", "/platform:x64", "/optimize+", "/codepage:65001",
                 Q("/out:"+target), Q("/win32icon:"+Path.Combine(root,"LumoScreen.ico")), Q("/win32manifest:"+Path.Combine(root,"LumoScreen.manifest")), Q("/resource:"+payload+",Lumo.Media.FFmpegGzip"),Q("/resource:"+digest+",Lumo.Media.SHA256"),
                 Q("/resource:"+license+",Lumo.Media.License"),Q("/resource:"+notice+",Lumo.Media.Notice")};
-            foreach (var name in new[]{"Studio.cs","Capture.cs","Compress.cs","Hotkeys.cs","PortableMedia.cs","VersionInfo.cs"}) options.Add(Q(Path.Combine(root,name)));
+            foreach (var name in new[]{"Studio.cs","Capture.cs","AudioCapture.cs","Compress.cs","Hotkeys.cs","PortableMedia.cs","VersionInfo.cs"}) options.Add(Q(Path.Combine(root,name)));
             string compiler = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"Microsoft.NET","Framework64","v4.0.30319","csc.exe");
             using(var p = Process.Start(new ProcessStartInfo(compiler,String.Join(" ",options)){UseShellExecute=false})) {
                 p.WaitForExit(); if(p.ExitCode!=0) return p.ExitCode;
