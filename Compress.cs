@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Drawing;
 using System.Windows.Forms;
@@ -11,128 +11,116 @@ using System.Threading.Tasks;
 
 public class Compress : Form
 {
-    readonly Color mint = Color.FromArgb(97,231,186);
-    readonly Color panel = Color.FromArgb(43,47,55);
-    TextBox file = new TextBox();
-    ComboBox mode = new ComboBox();
-    NumericUpDown size = new NumericUpDown();
-    ProgressBar bar = new ProgressBar();
-    Label status;
-    Button choose, start;
+    readonly ComboBox mode=new ComboBox();
+    readonly NumericUpDown size=new NumericUpDown();
+    readonly ProgressBar bar=new ProgressBar();
+    readonly ToolTip tips=new ToolTip();
+    Label fileName,fileInfo,sizeTitle,status;
+    Button choose,start;
     CancellationTokenSource job;
-    string result;
+    string inputPath,result;
     readonly string album;
 
     public Compress(string path,string folder)
     {
         album=folder;
-        Text = "Сжатие видео";
-        Font = new Font("Segoe UI", 10);
-        BackColor = Color.FromArgb(24,26,32);
-        ForeColor = Color.WhiteSmoke;
-        ClientSize = new Size(536,343);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        StartPosition = FormStartPosition.CenterParent;
-        MaximizeBox = false;
-        MinimizeBox = false;
-        var title = Put(new Label {Text="Сжать видео", Font=new Font("Segoe UI",17,FontStyle.Bold)},24,17,300,40);
-        title.ForeColor = mint;
-        Put(new Label {Text="MP4   /   H.264",TextAlign=ContentAlignment.MiddleRight},350,21,162,28);
-        file.ReadOnly = true;
-        file.BorderStyle = BorderStyle.FixedSingle;
-        Put(file,24,71,368,30);
-        choose = MakeButton("Выбрать…",403,67,109,33);
-        choose.Click += delegate {
-            using(var dlg = new OpenFileDialog { Filter="Видео|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.ts|Все файлы|*.*" })
-                if(dlg.ShowDialog(this)==DialogResult.OK) SelectPath(dlg.FileName);
+        LumoToolSkin.Setup(this,"Сжатие видео",508,423);
+        LumoToolSkin.Word(this,"Сжать видео",24,43,460,35,19f,LumoToolSkin.TextColor,true);
+        LumoToolSkin.Word(this,"Сохрани копию поменьше. Исходное видео не изменится.",25,83,459,24,10f,LumoToolSkin.Muted,false);
+        var source=LumoToolSkin.Add(this,new Panel{BackColor=LumoToolSkin.Surface},24,120,460,68);
+        fileName=LumoToolSkin.Word(source,"",14,7,297,27,11f,LumoToolSkin.TextColor,true);
+        fileInfo=LumoToolSkin.Word(source,"",14,35,296,22,9f,LumoToolSkin.Muted,false);
+        choose=LumoToolSkin.Button(source,"Выбрать…",318,16,128,36,false);
+        choose.AccessibleName="Выбрать исходное видео";
+        choose.Click+=delegate {
+            using(var dlg=new OpenFileDialog{Title="Выбери видео для сжатия",Filter="Видео|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.ts|Все файлы|*.*"})
+                if(dlg.ShowDialog(this)==DialogResult.OK)SelectPath(dlg.FileName);
         };
-        Put(new Label {Text="Режим"},24,119,290,24);
-        Put(new Label {Text="Размер, МБ ≈"},365,119,147,24);
-        mode.DropDownStyle = ComboBoxStyle.DropDownList;
-        mode.FlatStyle = FlatStyle.Flat;
-        mode.Items.AddRange(new object[]{"Задать размер","Высокое качество","Баланс","Максимальное сжатие"});
-        Put(mode,24,144,324,30);
-        size.Minimum = 1;
-        size.Maximum = 100000;
-        size.Value = 25;
-        Put(size,365,144,147,30);
-        mode.SelectedIndexChanged += delegate {size.Enabled = mode.SelectedIndex==0;};
-        mode.SelectedIndex = 2;
-        Put(bar,24,200,488,8);
-        status = Put(new Label {AutoEllipsis=true},24,220,488,45);
-        start = MakeButton("Сжать",24,276,488,43);
-        start.BackColor = mint;
-        start.ForeColor = BackColor;
-        start.Click += Run;
-        FormClosing += delegate(object sender, FormClosingEventArgs e) {
-            if(job!=null) { e.Cancel=true; job.Cancel(); }
+
+        LumoToolSkin.Word(this,"Как сжать",25,203,285,23,10f,LumoToolSkin.TextColor,true);
+        sizeTitle=LumoToolSkin.Word(this,"Примерно, МБ",342,203,142,23,10f,LumoToolSkin.TextColor,true);
+        mode.DropDownStyle=ComboBoxStyle.DropDownList;mode.FlatStyle=FlatStyle.Flat;
+        mode.BackColor=LumoToolSkin.Surface;mode.ForeColor=LumoToolSkin.TextColor;
+        mode.AccessibleName="Режим сжатия";
+        mode.Items.AddRange(new object[]{"До нужного размера","Сохранить больше деталей","Баланс размера и качества","Самый маленький файл"});
+        LumoToolSkin.Add(this,mode,24,232,303,30);
+        size.Minimum=1;size.Maximum=100000;size.Value=25;size.BorderStyle=BorderStyle.FixedSingle;
+        size.BackColor=LumoToolSkin.Surface;size.ForeColor=LumoToolSkin.TextColor;
+        size.AccessibleName="Желаемый размер в мегабайтах";
+        LumoToolSkin.Add(this,size,341,232,143,30);
+        mode.SelectedIndexChanged+=delegate{size.Visible=sizeTitle.Visible=mode.SelectedIndex==0;};
+        mode.SelectedIndex=2;
+
+        bar.AccessibleName="Ход сжатия";bar.Visible=false;
+        LumoToolSkin.Add(this,bar,24,279,460,6);
+        status=LumoToolSkin.Word(this,"",25,290,458,53,10f,LumoToolSkin.Muted,false);
+        start=LumoToolSkin.Button(this,"Сжать видео",24,356,460,43,true);
+        start.Click+=Run;
+        AcceptButton=start;
+        FormClosing+=delegate(object sender,FormClosingEventArgs e){
+            if(job!=null){e.Cancel=true;job.Cancel();}
         };
         SelectPath(path);
     }
 
-    T Put<T>(T c,int x,int y,int w,int h) where T:Control
-    {
-        c.SetBounds(x,y,w,h);
-        if(!(c is Label)) c.BackColor = panel;
-        c.ForeColor = ForeColor;
-        Controls.Add(c);
-        return c;
+    protected override bool ProcessCmdKey(ref Message msg,Keys key){
+        if(key==Keys.Escape && !mode.DroppedDown){Close();return true;}
+        return base.ProcessCmdKey(ref msg,key);
     }
 
-    Button MakeButton(string caption,int x,int y,int w,int h)
-    {
-        var b = Put(new Button {Text=caption,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand},x,y,w,h);
-        b.FlatAppearance.BorderSize = 0;
-        return b;
+    protected override void Dispose(bool disposing){
+        if(disposing)tips.Dispose();
+        base.Dispose(disposing);
     }
 
     void SelectPath(string path)
     {
-        file.Text = path;
-        result = null;
-        bar.Value = 0;
-        start.Text = "Сжать";
-        start.Enabled = File.Exists(path);
-        status.Text = start.Enabled ? String.Format("Исходник — {0:0.##} МБ. Выберите, куда сохранить копию.",new FileInfo(path).Length/1e6) : "Выберите видео для сжатия.";
+        inputPath=path;result=null;bar.Value=0;bar.Visible=false;
+        start.Text="Сжать видео";
+        start.Enabled=File.Exists(path);
+        fileName.Text=start.Enabled?Path.GetFileName(path):"Видео не выбрано";
+        fileInfo.Text=start.Enabled?String.Format("Исходный файл · {0:0.##} МБ",new FileInfo(path).Length/1e6):"MP4, MOV, MKV и другие форматы";
+        tips.SetToolTip(fileName,start.Enabled?path:"");
+        status.Text=start.Enabled?"Куда сохранить копию, выберешь на следующем шаге.":"Сначала выбери видео. Готовая копия будет в MP4.";
     }
 
     async void Run(object sender,EventArgs args)
     {
-        if(job!=null) {job.Cancel(); return;}
-        if(result!=null) {
+        if(job!=null){job.Cancel();return;}
+        if(result!=null){
             try {Process.Start("explorer.exe","/select,\""+result+"\"");}
-            catch(Exception e) {status.Text=e.Message;}
+            catch(Exception e){status.Text=e.Message;}
             return;
         }
-        string input = file.Text;
+        string input=inputPath;
         string output;
         try{
             output=VideoFiles.Choose(this,"Куда сохранить сжатое видео?",album,Path.GetFileNameWithoutExtension(input)+" - сжато","mp4");
             if(output==null)return;
         }catch(Exception e){status.Text=e.Message;return;}
-        job = new CancellationTokenSource();
-        choose.Enabled = mode.Enabled = size.Enabled = false;
-        start.Text = "Отменить";
-        int preset = mode.SelectedIndex;
-        int mb = (int)size.Value;
-        bar.Value = 0;
-        status.Text = "Проверяем видео…";
+        job=new CancellationTokenSource();
+        choose.Enabled=mode.Enabled=size.Enabled=false;
+        start.Text="Отменить сжатие";
+        int preset=mode.SelectedIndex;
+        int mb=(int)size.Value;
+        bar.Value=0;bar.Visible=true;
+        status.Text="Проверяем видео…";
         try {
-            var progress = new Progress<int>(v => {
-                if(job!=null) { bar.Value=v; status.Text="Сжатие   "+v+" %"; }
+            var progress=new Progress<int>(v=>{
+                if(job!=null){bar.Value=v;status.Text="Сжимаем видео: "+v+" %";}
             });
-            result = await Task.Run(()=>Encode(input,output,preset,mb,job.Token,progress));
-            bar.Value = 100;
-            status.Text = String.Format("Готово   {0:0.##} → {1:0.##} МБ\n{2}",new FileInfo(input).Length/1e6,new FileInfo(result).Length/1e6,Path.GetFileName(result));
+            result=await Task.Run(()=>Encode(input,output,preset,mb,job.Token,progress));
+            bar.Value=100;
+            status.Text=String.Format("Готово: {0:0.##} → {1:0.##} МБ\n{2}",new FileInfo(input).Length/1e6,new FileInfo(result).Length/1e6,Path.GetFileName(result));
         }
-        catch(OperationCanceledException) {status.Text="Сжатие отменено.";bar.Value=0;}
-        catch(Exception e) {status.Text=e.Message;}
-        finally {
+        catch(OperationCanceledException){status.Text="Сжатие отменено.";bar.Value=0;}
+        catch(Exception e){status.Text=e.Message;}
+        finally{
             job.Dispose();
             job=null;
-            choose.Enabled=mode.Enabled=true;
-            size.Enabled=preset==0;
-            start.Text=result==null ? "Сжать" : "Показать в папке";
+            choose.Enabled=mode.Enabled=size.Enabled=true;
+            bar.Visible=result!=null;
+            start.Text=result==null?"Сжать видео":"Показать в папке";
         }
     }
 
