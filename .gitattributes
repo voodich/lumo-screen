@@ -1,0 +1,4 @@
+
+# Keep byte-identical license/notice resources for portable build verification.
+third-party/FFmpeg-LICENSE.txt -text
+third-party/FFmpeg-NOTICE.txt -text

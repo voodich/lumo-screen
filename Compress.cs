@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Drawing;
 using System.Windows.Forms;
@@ -21,9 +21,11 @@ public class Compress : Form
     Button choose, start;
     CancellationTokenSource job;
     string result;
+    readonly string album;
 
-    public Compress(string path)
+    public Compress(string path,string folder)
     {
+        album=folder;
         Text = "Сжатие видео";
         Font = new Font("Segoe UI", 10);
         BackColor = Color.FromArgb(24,26,32);
@@ -91,7 +93,7 @@ public class Compress : Form
         bar.Value = 0;
         start.Text = "Сжать";
         start.Enabled = File.Exists(path);
-        status.Text = start.Enabled ? String.Format("Исходник — {0:0.##} МБ. Копия сохранится рядом.",new FileInfo(path).Length/1e6) : "Выберите видео для сжатия.";
+        status.Text = start.Enabled ? String.Format("Исходник — {0:0.##} МБ. Выберите, куда сохранить копию.",new FileInfo(path).Length/1e6) : "Выберите видео для сжатия.";
     }
 
     async void Run(object sender,EventArgs args)
@@ -102,10 +104,15 @@ public class Compress : Form
             catch(Exception e) {status.Text=e.Message;}
             return;
         }
+        string input = file.Text;
+        string output;
+        try{
+            output=VideoFiles.Choose(this,"Куда сохранить сжатое видео?",album,Path.GetFileNameWithoutExtension(input)+" - сжато","mp4");
+            if(output==null)return;
+        }catch(Exception e){status.Text=e.Message;return;}
         job = new CancellationTokenSource();
         choose.Enabled = mode.Enabled = size.Enabled = false;
         start.Text = "Отменить";
-        string input = file.Text;
         int preset = mode.SelectedIndex;
         int mb = (int)size.Value;
         bar.Value = 0;
@@ -114,7 +121,7 @@ public class Compress : Form
             var progress = new Progress<int>(v => {
                 if(job!=null) { bar.Value=v; status.Text="Сжатие   "+v+" %"; }
             });
-            result = await Task.Run(()=>Encode(input,preset,mb,job.Token,progress));
+            result = await Task.Run(()=>Encode(input,output,preset,mb,job.Token,progress));
             bar.Value = 100;
             status.Text = String.Format("Готово   {0:0.##} → {1:0.##} МБ\n{2}",new FileInfo(input).Length/1e6,new FileInfo(result).Length/1e6,Path.GetFileName(result));
         }
@@ -132,7 +139,7 @@ public class Compress : Form
     static string Execute(string args,CancellationToken token,Action<string> line)
     {
         token.ThrowIfCancellationRequested();
-        var info = new ProcessStartInfo(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ffmpeg.exe"),"-nostdin -hide_banner -nostats -n "+args) {
+        var info = new ProcessStartInfo(PortableMedia.Executable,"-nostdin -hide_banner -nostats -n "+args) {
             CreateNoWindow=true,UseShellExecute=false,RedirectStandardError=true,StandardErrorEncoding=Encoding.UTF8
         };
         using(var p = Process.Start(info))
@@ -151,8 +158,9 @@ public class Compress : Form
         }
     }
 
-    static string Encode(string input,int preset,int mb,CancellationToken token,IProgress<int> progress)
+    static string Encode(string input,string output,int preset,int mb,CancellationToken token,IProgress<int> progress)
     {
+        output=VideoFiles.NewTarget(output,"mp4");
         string source = "-i \""+input+"\" ";
         string meta = Execute(source,token,null);
         var match = Regex.Match(meta,@"Duration: (\d+):(\d+):([\d.]+)");
@@ -162,7 +170,7 @@ public class Compress : Form
         bool audio = meta.Contains("Audio:");
         int rate = (int)Math.Min(500000,mb*7840.0/duration) - (audio ? 128 : 0);
         if(preset==0 && rate<100) throw new IOException("Для такой длительности выберите больший размер.");
-        string prefix = Path.Combine(Path.GetDirectoryName(input),Guid.NewGuid().ToString("N"));
+        string prefix = Path.Combine(Path.GetDirectoryName(output),Guid.NewGuid().ToString("N"));
         string temp = prefix+".mp4";
         try {
             int passes = preset==0 ? 2 : 1;
@@ -180,9 +188,6 @@ public class Compress : Form
                 });
             }
             token.ThrowIfCancellationRequested();
-            string stem = Path.Combine(Path.GetDirectoryName(input),Path.GetFileNameWithoutExtension(input)+" - сжато");
-            string output = stem+".mp4";
-            for(int n=2;File.Exists(output);n++) output=stem+" ("+n+").mp4";
             File.Move(temp,output);
             return output;
         }

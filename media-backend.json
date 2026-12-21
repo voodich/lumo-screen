@@ -1,0 +1,10 @@
+{
+  "name": "Lumo FFmpeg 9.1 + x264 Windows x64",
+  "sha256": "AEE02124959F5CB4C9A81841BF5985E902B324683198B944D4B9BE669EBC9409",
+  "licenseSha256": "8177F97513213526DF2CF6184D8FF986C675AFB514D4E68A404010521B880643",
+  "noticeSha256": "04DD715203E006CD85AD830CDE4B0679CC15CAE778A5CA9273C196E5729785CE",
+  "ffmpegSource": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+  "x264Source": "https://code.videolan.org/videolan/x264/-/commit/c24e06c2e184345ceb33eb20a15d1024d9fd3497",
+  "correspondingSource": "Lumo-FFmpeg-9.1-corresponding-source.zip",
+  "correspondingSourceSha256": "3abe56a8b3a400d506ac2a37200f037ae40e55d2bc154d50ba3f101dd41f607f"
+}

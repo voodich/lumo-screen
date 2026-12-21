@@ -1,3 +1,5 @@
 Lumo/ffmpeg.exe
 *.zip
 Lumo/LICENSE
+/dist/
+/build-input/
